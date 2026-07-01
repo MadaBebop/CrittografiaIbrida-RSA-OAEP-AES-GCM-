@@ -27,7 +27,7 @@ Aprire il terminale o PowerShell all'interno della cartella del progetto ed eseg
 
 ```bash
 pip install fastapi uvicorn cryptography
-
+```
 
 ### Passo 2: Avvio del Backend
 
@@ -35,6 +35,7 @@ Lanciare il server di sviluppo tramite Uvicorn:
 
 ```bash
 python server.py
+```
 
 Il server si posizionerà correttamente in ascolto all'indirizzo: http://127.0.0.1:8000.
 
