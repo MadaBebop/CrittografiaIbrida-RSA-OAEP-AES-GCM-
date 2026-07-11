@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+    <meta charset="UTF-8">
+    <title>Crittografia Ibrida</title>
+    <style>
+        body { font-family: Helvetica; max-width: 600px; margin: 50px auto; padding: 20px; line-height: 1.6; }
+        button { padding: 10px; margin: 5px 0; cursor: pointer; }
+        div { background: #f4f4f4; padding: 10px; overflow-x: auto; border-radius: 4px; font-size: 13px; }
+    </style>
+</head>
+<body>
+    <h2>Esempio di Crittografia Ibrida</h2>
+    <button onclick="avviaScambio()">Avvia Handshake</button>
+    
+    <div style="margin-top: 20px;">
+        <input
+            type="text"
+            id="campoTesto"
+            value="Ciao Server! Questo messaggio è segreto."
+            style="width: 80%; padding: 12px;"
+        >
+        <button onclick="spedisciMessaggio()">Invia Messaggio Cifrato</button>
+    </div>
+    <br />
+    <br />
+    <h3>Console di stato</h3>
+    <div id="consoleFE">Avvia l'handshake per iniziare</div>
+    <script>
+        const INDIRIZZO_API = "http://127.0.0.1:8000/api";
+        let chiaveSimmetricaSessione = null;
+
+        function stampaLog(testo) {
+            document.getElementById('consoleFE').innerText += "\n" + testo;
+        }
+
+        /*
+         *  Funzione per convertire una chiave pubblica in formato PEM in un ArrayBuffer
+         *  PEM = (Posta Elettronica a Privacy Avanzata)
+         *  I file tipo PEM contengono dati binari codificati in Base64, racchiusi tra intestazioni e piè di pagina.
+         *  Questo metodo rimuove le intestazioni e decodifica il contenuto Base64 in un ArrayBuffer, che può essere utilizzato con l'API Web Crypto
+         */
+        function pemToArrayBuffer(pem) {
+            const base64Pulito = pem.replace(/-----BEGIN PUBLIC KEY-----|-----END PUBLIC KEY-----|\n|\r/g, '');
+            const stringaByte = atob(base64Pulito);
+            const arrayByte = new Uint8Array(stringaByte.length);
+            for (let i = 0; i < stringaByte.length; i++) {
+                arrayByte[i] = stringaByte.charCodeAt(i);
+            }
+            return arrayByte.buffer;
+        }
+
+        async function avviaScambio() {
+            document.getElementById('consoleFE').innerText = "[Client] Richiedo la chiave pubblica RSA...";
+            
+            // Scarica la chiave pubblica dal backend
+            const rispostaChiave = await fetch(`${INDIRIZZO_API}/chiave-pubblica`);
+            const { chiave_pubblica } = await rispostaChiave.json();
+            stampaLog("[Client] Chiave pubblica ricevuta.");
+
+            // Importazione della chiave nel modulo Web Crypto
+            const bufferChiavePubblica = pemToArrayBuffer(chiave_pubblica);
+            const chiavePubblicaServer = await window.crypto.subtle.importKey(
+                "spki", bufferChiavePubblica,
+                { name: "RSA-OAEP", hash: "SHA-256" },
+                false, ["encrypt"]
+            );
+
+            // Generazione locale della chiave di sessione AES-GCM
+            chiaveSimmetricaSessione = await window.crypto.subtle.generateKey(
+                { name: "AES-GCM", length: 256 },
+                true,
+                ["encrypt", "decrypt"]
+            );
+
+            stampaLog("[Client] Generata chiave simmetrica AES-GCM locale.");
+
+            // Esportazione e cifratura asimmetrica della chiave simmetrica
+            const chiaveRaw = await window.crypto.subtle.exportKey("raw", chiaveSimmetricaSessione);
+            // Cifratura della chiave simmetrica con la chiave pubblica del server
+            const bufferChiaveCifrata = await window.crypto.subtle.encrypt(
+                { name: "RSA-OAEP" },
+                chiavePubblicaServer,
+                chiaveRaw
+            );
+            
+            const chiaveCifrataBase64 = btoa(String.fromCharCode(...new Uint8Array(bufferChiaveCifrata)));
+
+            stampaLog("[Client] Invio la chiave AES cifrata al server...");
+            
+            const rispostaHandshake = await fetch(`${INDIRIZZO_API}/stretta-mano`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ chiave_cifrata: chiaveCifrataBase64 })
+            });
+
+            const esitoScambio = await rispostaHandshake.json();
+            
+            stampaLog(`[Server dice]: ${esitoScambio.info}`);
+        }
+
+        async function spedisciMessaggio() {
+            if (!chiaveSimmetricaSessione) {
+                alert("Esegui prima lo scambio delle chiavi!");
+                return;
+            }
+            
+            const stringaInChiaro = document.getElementById('campoTesto').value;
+            stampaLog(`\n[Client] Messaggio in chiaro: "${stringaInChiaro}"`);
+
+            // Generazione del vettore di inizializzazione monouso (12 byte per GCM)
+            const ivCasuale = window.crypto.getRandomValues(new Uint8Array(12));
+            const codificatore = new TextEncoder();
+            const byteDati = codificatore.encode(stringaInChiaro);
+
+            // Cifratura simmetrica AES-GCM
+            const bufferCifrato = await window.crypto.subtle.encrypt(
+                { name: "AES-GCM", iv: ivCasuale },
+                chiaveSimmetricaSessione,
+                byteDati
+            );
+
+            // Encoding per l'invio sicuro via JSON
+            const ivBase64 = btoa(String.fromCharCode(...ivCasuale));
+            const cifratoBase64 = btoa(String.fromCharCode(...new Uint8Array(bufferCifrato)));
+
+            stampaLog(`[Client] Invio payload cifrato (Cifrato: ${cifratoBase64.substring(0,30)}... )`);
+
+            const rispostaMessaggio = await fetch(`${INDIRIZZO_API}/ricevi-messaggio`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ vettore_iv: ivBase64, testo_cifrato: cifratoBase64 })
+            });
+            const datiServer = await rispostaMessaggio.json();
+            stampaLog(`[Server conferma ricezione di]: "${datiServer.testo}"`);
+        }
+    </script>
+</body>
+<br />
+<br />
+<br />
+<footer>
+    <p style="text-align: center; font-size: 12px; color: #888;">Progetto di Crittografia Ibrida - Cybersecurity (2025/2026) - a cura di Riccardo Mahdavi D. Matricola: 143262</p>
+</footer>
+</html>
